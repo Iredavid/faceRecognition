@@ -1,0 +1,12 @@
+<div class="camera-container">
+  <div class="regCont">
+    <video #video width="640" height="480" autoplay muted></video>
+    <canvas #overlay width="640" height="480"></canvas>
+  </div>
+  <div class="status">{{ status }}</div>
+  <ul>
+    @for (log of logs; track log) {
+    <li>{{ log.name }} - {{ log.time }}</li>
+    }
+  </ul>
+</div>
