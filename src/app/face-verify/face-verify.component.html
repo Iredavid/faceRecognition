@@ -1,0 +1,11 @@
+<div class="controls">
+  <button (click)="register('FRONT')">Register Front</button>
+  <button (click)="register('LEFT')">Register Left</button>
+  <button (click)="register('RIGHT')">Register Right</button>
+  <button (click)="register('BACK')">Register Back</button>
+</div>
+<div class="regCont">
+  <video #video width="640" height="480" autoplay muted>></video>
+  <canvas #overlay width="640" height="480"></canvas>
+</div>
+<p>{{ status }}</p>

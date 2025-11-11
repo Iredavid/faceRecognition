@@ -1,9 +1,16 @@
-import { Component, ElementRef, OnInit, ViewChild } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  OnInit,
+  ViewChild,
+  inject,
+} from '@angular/core';
 import '@tensorflow/tfjs-backend-webgl';
 import * as tf from '@tensorflow/tfjs';
 import { Camera } from '@mediapipe/camera_utils';
 import { FaceMesh, Results } from '@mediapipe/face_mesh';
 import * as HumanLib from '@vladmandic/human';
+import { DataService } from '../data.service';
 @Component({
   selector: 'app-face-reg',
   standalone: true,
@@ -17,12 +24,15 @@ export class FaceRegComponent implements OnInit {
   human: any;
   faceMesh!: FaceMesh;
   camera!: Camera;
-  knownEmbeddings: { name: string; embedding: number[] }[] = [];
+  knownEmbeddings!: {
+    name: string;
+    embeddings: { left: number[]; right: number[]; front: number[] };
+  }[];
   lastBoxes: { x: number; y: number; w: number; h: number }[] = [];
-  // frameCount = 0;
+  mode: 'REGISTER' | 'VERIFY' = 'VERIFY';
   status = 'Initializing...';
   logs: { name: string; direction: string; time: string }[] = [];
-
+  dataService = inject(DataService);
   async ngOnInit() {
     await tf.setBackend('webgl');
     await tf.ready();
@@ -35,7 +45,7 @@ export class FaceRegComponent implements OnInit {
       face: {
         enabled: true,
         detector: { rotation: true },
-        mesh: { enabled: true },
+        mesh: { enabled: false },
         description: { enabled: true }, // produces 512D face embedding
       },
     };
@@ -58,6 +68,8 @@ export class FaceRegComponent implements OnInit {
     });
     this.faceMesh.onResults((r) => this.onFaceResults(r));
     this.status = 'FaceMesh initialized';
+    this.knownEmbeddings = await this.dataService.loadKnownEmbeddings();
+    console.log('Loaded embeddings:', this.knownEmbeddings);
     await this.startCamera();
   }
 
@@ -83,7 +95,15 @@ export class FaceRegComponent implements OnInit {
     const video = this.videoRef.nativeElement;
     const canvas = this.overlayRef.nativeElement;
     const ctx = canvas.getContext('2d')!;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // Ensure canvas always matches current video size
+    if (
+      canvas.width !== video.videoWidth ||
+      canvas.height !== video.videoHeight
+    ) {
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+    }
+
 
     if (!results.multiFaceLandmarks?.length) return;
 
@@ -103,7 +123,6 @@ export class FaceRegComponent implements OnInit {
       ctx.strokeStyle = '#00FF00';
       ctx.lineWidth = 2;
       ctx.strokeRect(box.x, box.y, box.w, box.h);
-      // Display direction
       ctx.fillStyle = 'rgba(0,0,0,0.6)';
       ctx.fillRect(10, 10, 160, 30);
       ctx.fillStyle = '#0f0';
@@ -115,19 +134,28 @@ export class FaceRegComponent implements OnInit {
         const emb = res.face[0].embedding;
         const match = this.compareWithDatabase(emb);
         const label = match ? match.name : 'Unknown';
-
-        // Draw label
-        ctx.fillStyle = 'rgba(0,0,0,0.6)';
-        ctx.fillRect(box.x, box.y - 22, 100, 20);
-        ctx.fillStyle = '#0f0';
-        ctx.font = '14px monospace';
-        ctx.fillText(label, box.x + 4, box.y - 8);
+        // console.log(label);
+        // console.log(
+        //   'Drawing label at:',
+        //   box.x,
+        //   box.y,
+        //   'canvas size:',
+        //   canvas.width,
+        //   canvas.height
+        // );
+        ctx.font = '16px monospace';
+        ctx.fillStyle = 'rgba(255,255,255,0.8)';
+        // ctx.fillRect(box.x, box.y - 22, 100, 20);
+        ctx.fillStyle = '#000';
+        ctx.fillText(label, box.x, box.y);
       }
     }
-
     this.lastBoxes = landmarks.map((l) =>
       this.landmarksToBox(l, video.videoWidth, video.videoHeight)
     );
+    
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
   }
 
   private landmarksToBox(
@@ -167,11 +195,11 @@ export class FaceRegComponent implements OnInit {
     return off;
   }
   private estimateYaw(landmarks: any[]): number {
-    const left = landmarks[234];  // left cheek
+    const left = landmarks[234]; // left cheek
     const right = landmarks[454]; // right cheek
-    const nose = landmarks[1];    // nose tip
+    const nose = landmarks[1]; // nose tip
     if (!left || !right || !nose) return 0;
-  
+
     // Compute face center horizontally
     const faceCenterX = (left.x + right.x) / 2;
     const dx = nose.x - faceCenterX;
@@ -180,21 +208,47 @@ export class FaceRegComponent implements OnInit {
   }
 
   private getDirectionFromYaw(yaw: number): 'FRONT' | 'LEFT' | 'RIGHT' {
-    if (yaw < -50) return 'LEFT';   // nose moved left → person facing left
-    if (yaw > 50) return 'RIGHT';   // nose moved right → person facing right
+    if (yaw < -50) return 'LEFT'; // nose moved left → person facing left
+    if (yaw > 50) return 'RIGHT'; // nose moved right → person facing right
     return 'FRONT';
   }
-  
 
   private compareWithDatabase(embedding: number[]) {
-    const threshold = 0.6;
+    const threshold = 0.7; // tune this
     let best = { name: 'Unknown', similarity: 0 };
+
     for (const known of this.knownEmbeddings) {
-      const sim = this.human.match.similarity(embedding, known.embedding);
+      const userEmbedding = known.embeddings;
+      // Skip if invalid or undefined
+      if (!userEmbedding) continue;
+
+      const left = userEmbedding.left ?? null;
+      const right = userEmbedding.right ?? null;
+      const front = userEmbedding.front ?? null;
+
+      let similarities: number[] = [];
+
+      if (Array.isArray(left)) {
+        similarities.push(this.human.match.similarity(embedding, left));
+      }
+      if (Array.isArray(right)) {
+        similarities.push(this.human.match.similarity(embedding, right));
+      }
+      if (Array.isArray(front)) {
+        similarities.push(this.human.match.similarity(embedding, front));
+      }
+
+      if (similarities.length === 0) continue; // skip if no valid embeddings
+
+      const sim = Math.max(...similarities);
+
       if (sim > best.similarity && sim > threshold) {
         best = { name: known.name, similarity: sim };
       }
     }
+
+    console.log('Best match:', best.similarity > threshold ? best : null);
+
     return best.similarity > threshold ? best : null;
   }
 }
